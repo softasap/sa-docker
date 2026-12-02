@@ -1,0 +1,125 @@
+---
+# Verify playbook for the default (libvirt) scenario.
+# Acceptance: docker is installed AND the daemon actually runs containers
+# (hello-world). Engine assertions apply to the Debian family only — the
+# role installs the docker.com engine there; other families must be a
+# graceful no-op (see converge.yml).
+- name: Verify docker role under test
+  hosts: all
+  gather_facts: true
+  become: true
+  tasks:
+    - name: Verify | Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    - name: Verify | Docker engine acceptance
+      when: ansible_os_family == 'Debian'
+      block:
+        - name: Verify | Collect package facts
+          ansible.builtin.package_facts:
+            manager: auto
+
+        - name: Verify | Assert docker engine packages present
+          ansible.builtin.assert:
+            that:
+              - "'docker-ce' in ansible_facts.packages"
+              - "'docker-ce-cli' in ansible_facts.packages"
+              - "'containerd.io' in ansible_facts.packages"
+            fail_msg: "docker engine packages are not installed"
+            success_msg: "docker engine packages are installed"
+
+        - name: Verify | Collect service facts
+          ansible.builtin.service_facts:
+
+        - name: Verify | Assert docker service is enabled and running
+          ansible.builtin.assert:
+            that:
+              - ansible_facts.services['docker.service'].status == 'enabled'
+              - ansible_facts.services['docker.service'].state == 'running'
+            fail_msg: "docker service is not enabled/running"
+            success_msg: "docker service is enabled and running"
+          when: ansible_facts.services['docker.service'] is defined
+
+        - name: Verify | Docker binary exists
+          ansible.builtin.stat:
+            path: /usr/bin/docker
+          register: docker_binary
+
+        - name: Verify | Assert docker binary present
+          ansible.builtin.assert:
+            that:
+              - docker_binary.stat.exists
+            fail_msg: "/usr/bin/docker is missing"
+            success_msg: "/usr/bin/docker exists"
+
+        - name: Verify | Docker group exists
+          ansible.builtin.command: /usr/bin/getent group docker
+          changed_when: false
+
+        - name: Verify | Docker daemon is responsive
+          ansible.builtin.command: /usr/bin/docker info
+          changed_when: false
+
+        - name: Verify | Run hello-world container
+          ansible.builtin.command: /usr/bin/docker run --rm hello-world
+          register: docker_hello
+          changed_when: false
+
+        - name: Verify | Assert hello-world ran
+          ansible.builtin.assert:
+            that:
+              - "'Hello from Docker!' in docker_hello.stdout"
+            fail_msg: "docker hello-world container did not run"
+            success_msg: "docker daemon runs containers (hello-world OK)"
+
+        - name: Verify | Docker compose plugin works
+          ansible.builtin.command: /usr/bin/docker compose version
+          changed_when: false
+
+        - name: Verify | Optional tool binaries exist
+          ansible.builtin.stat:
+            path: "{{ item }}"
+          register: docker_tools
+          loop:
+            - /usr/local/bin/docker-compose
+            - /usr/local/bin/lazydocker
+            - /usr/local/bin/docker-slim
+            - /usr/local/bin/ctop
+            - /usr/local/bin/dry
+            - /usr/bin/dive
+
+        - name: Verify | Assert optional tool binaries present
+          ansible.builtin.assert:
+            that:
+              - item.stat.exists
+            fail_msg: "{{ item.item }} is missing"
+            success_msg: "{{ item.item }} exists"
+          loop: "{{ docker_tools.results }}"
+          loop_control:
+            label: "{{ item.item }}"
+
+        - name: Verify | Report installed docker version
+          ansible.builtin.command: /usr/bin/docker version --format '{{ '{{' }}.Server.Version{{ '}}' }}'
+          register: docker_version
+          changed_when: false
+          failed_when: false
+
+        - name: Verify | Show docker version
+          ansible.builtin.debug:
+            msg: "docker server version: {{ docker_version.stdout }}"
+
+    - name: Verify | Non-Debian hosts stay untouched
+      when: ansible_os_family != 'Debian'
+      block:
+        - name: Verify | Check docker binary is absent
+          ansible.builtin.stat:
+            path: /usr/bin/docker
+          register: docker_absent
+
+        - name: Verify | Assert role was a graceful no-op
+          ansible.builtin.assert:
+            that:
+              - not docker_absent.stat.exists
+            fail_msg: "docker was installed on unsupported {{ ansible_os_family }}"
+            success_msg: "role skipped gracefully on {{ ansible_os_family }}"

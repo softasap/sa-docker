@@ -11,10 +11,12 @@
   register: registry_status
   ignore_errors: true
   changed_when: false
+  become: true
 
 - name: DOCKER REGISTRY | Start registry container
   ansible.builtin.shell:
     cmd: docker run -d -p 5000:5000 --restart=always --name registry registry:2
   when: registry_status is failed
+  become: true
   tags:
     - skip_ansible_lint

@@ -1,0 +1,102 @@
+---
+# Verify playbook for the docker scenario.
+# Containers typically lack systemd as PID 1 and the role skips daemon
+# management when docker_test is set, so the verifier starts dockerd
+# directly and proves the installed engine actually runs containers.
+- name: Verify docker installation (docker)
+  hosts: all
+  gather_facts: true
+  become: true
+  tasks:
+    - name: Verify | Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+    - name: Verify | Collect package facts
+      ansible.builtin.package_facts:
+        manager: auto
+
+    - name: Verify | Assert docker engine packages present
+      ansible.builtin.assert:
+        that:
+          - "'docker-ce' in ansible_facts.packages"
+          - "'docker-ce-cli' in ansible_facts.packages"
+          - "'containerd.io' in ansible_facts.packages"
+        fail_msg: "docker engine packages are not installed"
+        success_msg: "docker engine packages are installed"
+
+    - name: Verify | Docker binaries exist
+      ansible.builtin.stat:
+        path: "{{ item }}"
+      register: docker_binaries
+      loop:
+        - /usr/bin/docker
+        - /usr/bin/dockerd
+        - /usr/local/bin/docker-compose
+
+    - name: Verify | Assert docker binaries present
+      ansible.builtin.assert:
+        that:
+          - item.stat.exists
+        fail_msg: "{{ item.item }} is missing"
+        success_msg: "{{ item.item }} exists"
+      loop: "{{ docker_binaries.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Verify | Prove the engine runs containers
+      block:
+        - name: Verify | Check if the daemon is already responsive
+          ansible.builtin.command: /usr/bin/docker info
+          register: docker_info_pre
+          changed_when: false
+          failed_when: false
+
+        - name: Verify | Start dockerd directly (no systemd in containers)
+          ansible.builtin.shell: nohup /usr/bin/dockerd --storage-driver=vfs > /tmp/dockerd.log 2>&1 &
+          changed_when: false
+          when: docker_info_pre.rc != 0
+          # vfs: overlay inside a container fails ("invalid argument" on
+          # containerd overlay mounts); correctness over speed for verify.
+
+        - name: Verify | Wait for docker socket
+          ansible.builtin.wait_for:
+            path: /var/run/docker.sock
+            timeout: 180
+          when: docker_info_pre.rc != 0
+
+        - name: Verify | Docker daemon is responsive
+          ansible.builtin.command: /usr/bin/docker info
+          changed_when: false
+
+        - name: Verify | Run hello-world container
+          ansible.builtin.command: /usr/bin/docker run --rm hello-world
+          register: docker_hello
+          changed_when: false
+
+        - name: Verify | Assert hello-world ran
+          ansible.builtin.assert:
+            that:
+              - "'Hello from Docker!' in docker_hello.stdout"
+            fail_msg: "docker hello-world container did not run"
+            success_msg: "docker daemon runs containers (hello-world OK)"
+
+        - name: Verify | Docker compose plugin works
+          ansible.builtin.command: /usr/bin/docker compose version
+          changed_when: false
+      always:
+        - name: Verify | Stop test dockerd if we started it
+          ansible.builtin.shell: pkill dockerd || true
+          changed_when: false
+          failed_when: false
+          when: docker_info_pre.rc != 0
+
+        - name: Verify | Report installed docker version
+          ansible.builtin.command: /usr/bin/docker --version
+          register: docker_version
+          changed_when: false
+          failed_when: false
+
+        - name: Verify | Show docker version
+          ansible.builtin.debug:
+            msg: "{{ docker_version.stdout }}"
