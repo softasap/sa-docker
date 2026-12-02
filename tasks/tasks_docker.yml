@@ -6,6 +6,14 @@
     tags:
       - docker
 
+  - name: Docker | Check if docker-ce is installed
+    ansible.builtin.command: dpkg-query -W -f='${Status}' docker-ce
+    changed_when: false
+    failed_when: false
+    register: docker_ce_installed
+    tags:
+      - docker
+
   - name: Docker | Debug distribution
     ansible.builtin.debug:
       var: ansible_distribution
@@ -29,7 +37,12 @@
           - podman-docker
           - containerd
           - runc
+          - docker-buildx
         become: true
+        # One-shot: only before the docker.com stack exists. Ungated, this
+        # fights the installed stack on every re-run (distro containerd /
+        # runc return as dependencies) and breaks idempotence.
+        when: docker_ce_installed.rc != 0
 
       - name: Docker | Install credential-pass helper
         ansible.builtin.get_url:
@@ -43,6 +56,7 @@
           state: present
           name: "{{ item }}"
           update_cache: yes
+          cache_valid_time: 86400
         loop:
           - amazon-ecr-credential-helper
         become: true
@@ -54,6 +68,7 @@
             - curl
           state: present
           update_cache: yes
+          cache_valid_time: 86400
         become: true
 
       - name: Docker | Create GPG key directory
@@ -65,7 +80,7 @@
 
       - name: Docker | Add Docker GPG key
         ansible.builtin.get_url:
-          url: https://download.docker.com/linux/ubuntu/gpg
+          url: https://download.docker.com/linux/{{ ansible_distribution | lower }}/gpg
           dest: /etc/apt/keyrings/docker.asc
           mode: '0644'
         become: true
@@ -98,14 +113,18 @@
       - name: Docker | Configure repository
         ansible.builtin.copy:
           content: |
-            deb [arch={{ architecture_result.stdout }} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu {{ codename_result.stdout }} stable
+            deb [arch={{ architecture_result.stdout }} signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/{{ ansible_distribution | lower }} {{ codename_result.stdout }} stable
           dest: /etc/apt/sources.list.d/docker.list
           mode: '0644'
         become: true
+        register: docker_repo_configured
 
       - name: Docker | Update package cache
         ansible.builtin.apt:
           update_cache: yes
+          # A new source needs a forced refresh; steady state reuses a
+          # fresh cache so this stays clean on re-runs (idempotence).
+          cache_valid_time: "{{ 0 if docker_repo_configured is changed else 86400 }}"
         become: true
 
       - name: Docker | Install core packages
@@ -117,28 +136,53 @@
             - docker-buildx-plugin
             - docker-compose-plugin
           state: present
-          update_cache: yes
+          # Cache is refreshed by the task above; no per-task update here.
+          # trixie box images ship docker-buildx whose /usr/libexec file
+          # collides with docker-buildx-plugin even after the package was
+          # removed (dpkg overwrite abort). Overwrite is safe: same plugin
+          # path, docker.com build wins as intended.
+          dpkg_options: "force-overwrite"
         become: true
+        register: docker_core_install
 
-      - name: Docker | Stop Docker service
+      - name: Docker | Reload systemd after install or upgrade  # noqa: no-handler
         ansible.builtin.systemd:
-          name: docker
+          daemon_reload: true
+        become: true
+        # Deliberately not a handler: the reload must land before the
+        # hello-world run below in the same play, and restarts stay gated
+        # on docker_test (containers have no systemd).
+        when: docker_core_install is changed
+
+      - name: Docker | Stop Docker units after install (clean slate)
+        ansible.builtin.systemd:
+          name: "{{ item }}"
           state: stopped
         become: true
-        register: internal_stop_docker_service_1
-        retries: 3
-        delay: 5
-        until: internal_stop_docker_service_1 is successful
-        when: docker_test is not defined
+        loop:
+          - docker.service
+          - docker.socket
+        failed_when: false
+        # Fresh installs auto-start dockerd via the apt postinst while the
+        # new socket unit is still settling; a bare `restarted` on the
+        # service races fd:// handover and wedges the unit in
+        # start-limit-hit. Stopping both units first (failures OK — the
+        # socket stop races the same window) then starting them in order
+        # is race-free. Steady state: skipped via `changed`, no-op.
+        when: docker_test is not defined and docker_core_install is changed
 
-      - name: Docker | Start Docker service
+      - name: Docker | Ensure Docker services started (socket first)
         ansible.builtin.systemd:
-          name: docker
+          name: "{{ item }}"
           state: started
+          enabled: true
         become: true
+        loop:
+          - docker.socket
+          - docker.service
         register: internal_start_docker_service_1
         retries: 3
-        delay: 20
+        delay: 5
         until: internal_start_docker_service_1 is successful
         when: docker_test is not defined
 
@@ -169,22 +213,27 @@
           append: yes
         become: true
 
-      - name: Docker | Add ctop repository key
-        ansible.builtin.apt_key:
-          url: https://azlux.fr/repo.gpg
-          state: present
+      # ctop comes from GitHub, not the azlux apt repo: packages.azlux.fr
+      # is slow and wedges apt on fresh VMs (long silent fetches, plus the
+      # binary-key / signed-by saga). Static binary, no repo needed.
+      - name: Docker | Remove azlux apt source (ctop now from GitHub)
+        ansible.builtin.file:
+          path: "{{ item }}"
+          state: absent
+        loop:
+          - /etc/apt/sources.list.d/azlux.list
+          - /etc/apt/sources.list.d/packages_azlux_fr_debian.list
+          - /etc/apt/keyrings/azlux.asc
+          - /etc/apt/keyrings/azlux.gpg
         become: true
 
-      - name: Docker | Add ctop repository
-        ansible.builtin.apt_repository:
-          repo: "deb http://packages.azlux.fr/debian stable main"
-          state: present
-        become: true
-
-      - name: Docker | Install ctop
-        ansible.builtin.apt:
-          name: docker-ctop
-          update_cache: yes
+      - name: Docker | Install ctop binary (bcicen/ctop GitHub release)
+        ansible.builtin.get_url:
+          url: "https://github.com/bcicen/ctop/releases/download/v{{ ctop_version | default('0.7.7') }}/ctop-{{ ctop_version | default('0.7.7') }}-linux-{{ architecture_result.stdout }}"
+          dest: /usr/local/bin/ctop
+          mode: '0755'
+          owner: root
+          group: root
         become: true
 
 
@@ -199,7 +248,7 @@
 
       - name: Docker | Download and install dry
         ansible.builtin.get_url:
-          url: " https://github.com/moncho/dry/releases/download/v0.11.2/dry-linux-amd64"
+          url: "https://github.com/moncho/dry/releases/download/v0.11.2/dry-linux-amd64"
           dest: "/usr/local/bin/dry"
           mode: '0755'
           owner: root

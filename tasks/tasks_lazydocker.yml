@@ -1,29 +1,40 @@
-- name: LazyDocker | Download lazydocker archive
-  ansible.builtin.get_url:
-    url: "https://github.com/jesseduffield/lazydocker/releases/download/v0.24.3/lazydocker_0.24.3_Linux_x86.tar.gz"
-    dest: "/tmp/lazydocker.tar.gz"
-    mode: '0644'
+- name: LazyDocker | Check if already installed
+  ansible.builtin.stat:
+    path: /usr/local/bin/lazydocker
+  register: lazydocker_bin
 
-- name: Extract lazydocker archive
-  ansible.builtin.unarchive:
-    src: "/tmp/lazydocker.tar.gz"
-    dest: "/tmp"
-    remote_src: yes
+# The temp artifacts below are cleaned up after install, so every task
+# inside must be gated on the installed binary — otherwise get_url and
+# unarchive report changed on every re-run and break idempotence.
+- name: LazyDocker | Install
+  when: not lazydocker_bin.stat.exists
+  block:
+    - name: LazyDocker | Download lazydocker archive
+      ansible.builtin.get_url:
+        url: "https://github.com/jesseduffield/lazydocker/releases/download/v0.24.3/lazydocker_0.24.3_Linux_x86.tar.gz"
+        dest: "/tmp/lazydocker.tar.gz"
+        mode: '0644'
 
-- name: Move lazydocker binary to /usr/local/bin
-  ansible.builtin.copy:
-    src: "/tmp/lazydocker"
-    dest: "/usr/local/bin/lazydocker"
-    mode: '0755'
-    owner: root
-    group: root
-    remote_src: yes
-  become: true
+    - name: Extract lazydocker archive
+      ansible.builtin.unarchive:
+        src: "/tmp/lazydocker.tar.gz"
+        dest: "/tmp"
+        remote_src: yes
 
-- name: Clean up temporary files
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: absent
-  loop:
-    - "/tmp/lazydocker.tar.gz"
-    - "/tmp/lazydocker"
+    - name: Move lazydocker binary to /usr/local/bin
+      ansible.builtin.copy:
+        src: "/tmp/lazydocker"
+        dest: "/usr/local/bin/lazydocker"
+        mode: '0755'
+        owner: root
+        group: root
+        remote_src: yes
+      become: true
+
+    - name: Clean up temporary files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "/tmp/lazydocker.tar.gz"
+        - "/tmp/lazydocker"

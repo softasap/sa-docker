@@ -1,16 +1,27 @@
-- name: Download dive .deb package
-  ansible.builtin.get_url:
-    url: "https://github.com/wagoodman/dive/releases/download/v0.13.1/dive_0.13.1_linux_amd64.deb"
-    dest: "/tmp/dive.deb"
-    mode: '0644'
+- name: Dive | Check if already installed
+  ansible.builtin.stat:
+    path: /usr/bin/dive
+  register: dive_bin
 
-- name: Install dive package
-  ansible.builtin.apt:
-    deb: "/tmp/dive.deb"
-    state: present
-  become: true
+# The .deb is removed after install, so gate everything on the installed
+# binary — otherwise get_url re-downloads on every re-run and idempotence
+# fails. (apt with deb: + cleanup would also flap.)
+- name: Dive | Install
+  when: not dive_bin.stat.exists
+  block:
+    - name: Download dive .deb package
+      ansible.builtin.get_url:
+        url: "https://github.com/wagoodman/dive/releases/download/v0.13.1/dive_0.13.1_linux_amd64.deb"
+        dest: "/tmp/dive.deb"
+        mode: '0644'
 
-- name: Clean up temporary deb file
-  ansible.builtin.file:
-    path: "/tmp/dive.deb"
-    state: absent
+    - name: Install dive package
+      ansible.builtin.apt:
+        deb: "/tmp/dive.deb"
+        state: present
+      become: true
+
+    - name: Clean up temporary deb file
+      ansible.builtin.file:
+        path: "/tmp/dive.deb"
+        state: absent

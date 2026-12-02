@@ -1,34 +1,44 @@
-- name: Download docker-slim archive
-  ansible.builtin.get_url:
-    url: "https://github.com/slimtoolkit/slim/releases/download/1.40.11/dist_linux.tar.gz"
-    dest: "/tmp/docker-slim.tar.gz"
-    mode: '0644'
+- name: Docker Slim | Check if already installed
+  ansible.builtin.stat:
+    path: /usr/local/bin/slim
+  register: slim_bin
 
-- name: Extract docker-slim archive
-  ansible.builtin.unarchive:
-    src: "/tmp/docker-slim.tar.gz"
-    dest: "/tmp"
-    remote_src: yes
+# Temp artifacts are cleaned up after install, so gate everything on the
+# installed binary — otherwise get_url/unarchive flap on every re-run.
+- name: Docker Slim | Install
+  when: not slim_bin.stat.exists
+  block:
+    - name: Download docker-slim archive
+      ansible.builtin.get_url:
+        url: "https://github.com/slimtoolkit/slim/releases/download/1.40.11/dist_linux.tar.gz"
+        dest: "/tmp/docker-slim.tar.gz"
+        mode: '0644'
 
-- name: Move docker-slim binaries to /usr/local/bin
-  ansible.builtin.copy:
-    src: "/tmp/dist_linux/{{ item }}"
-    dest: "/usr/local/bin/{{ item }}"
-    mode: '0755'
-    owner: root
-    group: root
-    remote_src: yes
-  become: true
-  with_items:
-    - slim
-    - mint
-    - mint-sensor
-    - docker-slim
+    - name: Extract docker-slim archive
+      ansible.builtin.unarchive:
+        src: "/tmp/docker-slim.tar.gz"
+        dest: "/tmp"
+        remote_src: yes
 
-- name: Clean up temporary files
-  ansible.builtin.file:
-    path: "{{ item }}"
-    state: absent
-  loop:
-    - "/tmp/docker-slim.tar.gz"
-    - "/tmp/dist_linux"
+    - name: Move docker-slim binaries to /usr/local/bin
+      ansible.builtin.copy:
+        src: "/tmp/dist_linux/{{ item }}"
+        dest: "/usr/local/bin/{{ item }}"
+        mode: '0755'
+        owner: root
+        group: root
+        remote_src: yes
+      become: true
+      with_items:
+        - slim
+        - mint
+        - mint-sensor
+        - docker-slim
+
+    - name: Clean up temporary files
+      ansible.builtin.file:
+        path: "{{ item }}"
+        state: absent
+      loop:
+        - "/tmp/docker-slim.tar.gz"
+        - "/tmp/dist_linux"

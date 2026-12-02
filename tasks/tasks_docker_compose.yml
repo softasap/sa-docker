@@ -14,7 +14,7 @@
     - docker-compose
 
 - name: DOCKER COMPOSE | Install Development tools (RHEL/CentOS)
-  ansible.builtin.yum:
+  ansible.builtin.dnf:
     name: "@Development tools"
     state: present
   become: true
@@ -68,7 +68,7 @@
         - docker-compose
 
     - name: DOCKER COMPOSE | Install EPEL repository (CentOS)
-      ansible.builtin.yum:
+      ansible.builtin.dnf:
         name: https://dl.fedoraproject.org/pub/epel/epel-release-latest-7.noarch.rpm
         state: present
       when: pip_present is failed
