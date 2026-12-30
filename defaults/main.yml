@@ -18,3 +18,20 @@
   docker_registry_key_file: domain.com/privkey.pem
 
   preferred_python_version: "{{ ansible_python_version }}"
+
+  # Free-form extras merged into /etc/docker/daemon.json.
+  docker_daemon_config: {}
+
+  # dockerd default-address-pools — ACTIVE BY DEFAULT: a fresh install
+  # writes daemon.json so the host gets room for many small networks
+  # (stock dockerd caps ~31 bridges). `size` caps addresses per network,
+  # leftover bits give the network count. Default recipe: 10.0.0.0/8
+  # carved into /27s -> 32 addresses, 30 usable hosts (~29 after the
+  # bridge gateway) per network -> up to 524 288 networks.
+  # Set to [] to opt out — the role then never touches daemon.json
+  # (pre-existing hand-tuned config stays untouched). Pools must NOT
+  # overlap explicit subnets created outside them (e.g. a large
+  # traefik-public network from the traefik role) or host LANs.
+  docker_default_address_pools:
+    - base: "10.0.0.0/8"
+      size: 27

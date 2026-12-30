@@ -1,0 +1,12 @@
+---
+# The sa-traefik edge role is NOT galaxy-installed here: include_role
+# resolves it like sa-traefik's own suite resolves sa_docker — via the
+# molecule-injected parent-dir roles path (../sa-traefik checkout) or
+# ~/.ansible/roles. A galaxy `roles:` entry here would fail every re-run:
+# ansible-galaxy refuses re-install when the role dir already exists.
+collections:
+  - name: community.general
+    version: 10.5.0
+  - name: ansible.posix
+    version: 1.6.2
+  - name: community.docker

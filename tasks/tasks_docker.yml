@@ -186,6 +186,60 @@
         until: internal_start_docker_service_1 is successful
         when: docker_test is not defined
 
+      # Daemon config: written when pools or extra settings are non-empty.
+      # Pools are ON by default (role ships max-networks recipe); with both
+      # vars empty the existing daemon.json is never clobbered. Restart is
+      # inline (not a handler — see the reload task above for the same role
+      # pattern) and MUST land before the hello-world check: pools must be
+      # active for later network tasks.
+      - name: Docker | Render daemon.json (address pools, custom config)
+        ansible.builtin.template:
+          src: docker/daemon.json.j2
+          dest: /etc/docker/daemon.json
+          mode: '0644'
+        become: true
+        register: daemon_config_rendered
+        when: docker_daemon_config | length > 0 or docker_default_address_pools | length > 0
+
+      - name: Docker | Restart docker for new daemon config (race-free)
+        when: daemon_config_rendered is changed and docker_test is not defined
+        block:
+          # Same medicine as the install path: a bare `restarted` right
+          # after a start races the fd:// handover and wedges the unit in
+          # start-limit-hit. Stop both units (failures OK), start socket
+          # first, retries ride out the settling window.
+          - name: Docker | Stop docker units before config restart (race-free)
+            ansible.builtin.systemd:
+              name: "{{ item }}"
+              state: stopped
+            become: true
+            failed_when: false
+            loop:
+              - docker.service
+              - docker.socket
+
+          - name: Docker | Clear failed units before restart (systemd start-limit)
+            # The install path + this restart can exceed the unit's
+            # StartLimitBurst inside its 10s window; without reset-failed
+            # every start attempt (retries included) bounces off the limiter.
+            ansible.builtin.command: systemctl reset-failed docker.service docker.socket
+            become: true
+            changed_when: false
+
+          - name: Docker | Start docker units after config restart (socket first)
+            ansible.builtin.systemd:
+              name: "{{ item }}"
+              state: started
+              enabled: true
+            become: true
+            register: docker_config_restart_units
+            retries: 3
+            delay: 5
+            until: docker_config_restart_units is successful
+            loop:
+              - docker.socket
+              - docker.service
+
       - name: Docker | Verify installation
         ansible.builtin.command: docker run hello-world
         register: result

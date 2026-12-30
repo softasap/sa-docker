@@ -1,0 +1,3 @@
+{{ docker_daemon_config | combine(
+     {'default-address-pools': docker_default_address_pools} if docker_default_address_pools | length > 0 else {}
+   ) | to_nice_json }}
