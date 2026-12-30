@@ -12,6 +12,16 @@ molecule-docker:
 	ansible-galaxy collection install community.docker
 	MOLECULE_TEST_ROLE=$(notdir $(CURDIR)) poetry run molecule test -s docker
 
+# Small-networks scenario (KVM/QEMU): daemon address pools + 40 small
+# networks + large traefik-public + traefik edge via softasap.sa-traefik.
+molecule-smallnetworks:
+	ansible-galaxy collection install community.docker
+	MOLECULE_TEST_ROLE=$(notdir $(CURDIR)) poetry run molecule test -s smallnetworks
+
+molecule-smallnetworks-converge:
+	ansible-galaxy collection install community.docker
+	MOLECULE_TEST_ROLE=$(notdir $(CURDIR)) poetry run molecule converge -s smallnetworks
+
 # Galaxy release automation. API key lives in the pass backend and is synced
 # to the GitHub repo secret GALAXY_API_KEY (used by .github/workflows/release.yml).
 galaxy-secret:

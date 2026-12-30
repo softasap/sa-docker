@@ -1,0 +1,63 @@
+---
+# RULE (mirrors sa-traefik suite): no play-level become. The role must run
+# as users run it; scenario's own docker tasks carry become: true (the
+# vagrant user is not in the docker group until a new login session).
+- name: Converge
+  hosts: all
+
+  vars:
+    # Scenario-owned knobs (deliberately NOT sa-docker role variables):
+    # the large traefik-public subnet is a traefik-role/scenario concern.
+    traefik_network: traefik-public
+    traefik_network_subnet: "172.28.0.0/16"
+    traefik_network_gateway: "172.28.0.1"
+
+  pre_tasks:
+    - name: Display role under test
+      ansible.builtin.debug:
+        var: role_under_test
+
+  tasks:
+    - name: Apply role under test (engine + explicit address pools)
+      ansible.builtin.include_role:
+        name: "{{ role_under_test | default('role_under_test') }}"
+      vars:
+        # Pinned explicitly (equals the role default): 10.0.0.0/8 carved
+        # into /27s — 32 addresses (~30 usable hosts) per network -> up to
+        # 524 288 small networks for per-project compose stacks. Pinning
+        # keeps the scenario proving THIS recipe even if the role default
+        # changes later.
+        docker_default_address_pools:
+          - base: "10.0.0.0/8"
+            size: 27
+
+    # Large shared edge network, carved OUTSIDE the pool base above — pools
+    # and explicit subnets must stay disjoint (dockerd refuses overlaps).
+    # sa-traefik reuses this network: its inspect-guard sees it present and
+    # skips its own (subnet-less) create.
+    - name: Ensure large traefik-public network (scenario-owned)
+      block:
+        - name: Check traefik-public presence
+          ansible.builtin.command: docker network inspect {{ traefik_network }}
+          register: traefik_net_present
+          changed_when: false
+          failed_when: false
+          become: true
+
+        - name: Create traefik-public with explicit /16
+          ansible.builtin.command: >-
+            docker network create --driver bridge
+            --subnet {{ traefik_network_subnet }}
+            --gateway {{ traefik_network_gateway }}
+            {{ traefik_network }}
+          when: traefik_net_present.rc != 0
+          become: true
+
+    - name: Apply sa-traefik role (edge router on traefik-public)
+      ansible.builtin.include_role:
+        name: softasap.sa_traefik
+      vars:
+        # Literal, NOT "{{ traefik_domain }}" — include_role vars are
+        # self-referencing and recurse infinitely.
+        traefik_domain: smallnetworks.test
+        traefik_deploy_dockhand: false

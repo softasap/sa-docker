@@ -1,0 +1,183 @@
+---
+# Verify playbook for the smallnetworks scenario (libvirt standalone VM).
+# Acceptance: daemon.json carries the custom default-address-pools; 40
+# pool-allocated bridge networks coexist (stock dockerd caps ~31); the
+# scenario-created traefik-public keeps its explicit large /16; the
+# sa-traefik stack serves its whoami companion, and per-project whoami
+# stacks on their own small networks are routed to the web via traefik.
+- name: Verify small networks + large traefik-public
+  hosts: all
+  gather_facts: true
+  become: true
+
+  vars:
+    pool_base: "10.0.0.0/8"
+    test_network_count: 40
+    test_networks: "{{ range(1, test_network_count + 1) | map('string') | map('regex_replace', '^', 'sa-smallnetworks-net-') | list }}"
+    traefik_network: traefik-public
+    traefik_network_subnet: "172.28.0.0/16"
+    traefik_domain: smallnetworks.test
+    project_root: /tmp/smallnetworks-verify
+    stack_ids: "{{ range(1, 4) | map('string') | list }}"
+
+  tasks:
+    - name: Verify | Read daemon.json
+      ansible.builtin.slurp:
+        src: /etc/docker/daemon.json
+      register: daemon_json_raw
+
+    - name: Verify | Parse daemon.json
+      ansible.builtin.set_fact:
+        daemon_json: "{{ daemon_json_raw.content | b64decode | from_json }}"
+
+    - name: Verify | Assert default-address-pools configured
+      ansible.builtin.assert:
+        that:
+          - daemon_json['default-address-pools'] is defined
+          - daemon_json['default-address-pools'] | length > 0
+          - daemon_json['default-address-pools'][0].base == pool_base
+          - daemon_json['default-address-pools'][0].size == 27
+        fail_msg: "daemon.json does not carry the expected address pools"
+        success_msg: "daemon.json carries default-address-pools {{ pool_base }} size 27"
+
+    - name: Verify | Check test networks presence
+      ansible.builtin.command: docker network inspect {{ item }}
+      loop: "{{ test_networks }}"
+      register: net_presence
+      changed_when: false
+      failed_when: false
+
+    - name: Verify | Create pool-allocated test networks
+      ansible.builtin.command: docker network create {{ item.item }}
+      loop: "{{ net_presence.results }}"
+      when: item.rc != 0
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Verify | Collect test network subnets
+      ansible.builtin.command: docker network inspect {{ item }} --format '{{ '{{' }}(index .IPAM.Config 0).Subnet{{ '}}' }}'
+      loop: "{{ test_networks }}"
+      register: net_subnets
+      changed_when: false
+
+    - name: Verify | Assert every test network is a /27 carved from the pool
+      ansible.builtin.assert:
+        that:
+          - item.stdout is match('^10\\.[0-9]+\\.[0-9]+\\.[0-9]+/27$')
+        fail_msg: "{{ item.item }} got subnet {{ item.stdout }} — pools are not applied"
+        success_msg: "{{ item.item }} -> {{ item.stdout }}"
+      loop: "{{ net_subnets.results }}"
+      loop_control:
+        label: "{{ item.item }}"
+
+    - name: Verify | Collect traefik-public subnet
+      ansible.builtin.command: docker network inspect {{ traefik_network }} --format '{{ '{{' }}(index .IPAM.Config 0).Subnet{{ '}}' }}'
+      register: traefik_subnet
+      changed_when: false
+
+    - name: Verify | Assert traefik-public kept its explicit large /16
+      ansible.builtin.assert:
+        that:
+          - traefik_subnet.stdout == traefik_network_subnet
+        fail_msg: "traefik-public subnet is {{ traefik_subnet.stdout }}, expected {{ traefik_network_subnet }} — pools must not swallow the edge network"
+        success_msg: "traefik-public stays large: {{ traefik_subnet.stdout }}"
+
+    - name: Verify | Wait for traefik entrypoint
+      ansible.builtin.wait_for:
+        port: 80
+        host: 127.0.0.1
+        timeout: 120
+
+    - name: Verify | Traefik ping endpoint answers
+      ansible.builtin.uri:
+        url: http://127.0.0.1/ping
+        return_content: true
+      register: traefik_ping
+
+    - name: Verify | Assert traefik is alive
+      ansible.builtin.assert:
+        that:
+          - traefik_ping.status == 200
+        fail_msg: "traefik /ping is not answering"
+        success_msg: "traefik alive on :80"
+
+    - name: Verify | Route sa-traefik whoami companion through traefik
+      ansible.builtin.uri:
+        url: http://127.0.0.1/
+        headers:
+          Host: "whoami.{{ traefik_domain }}"
+        return_content: true
+      register: edge_whoami
+
+    - name: Verify | Assert edge whoami answered
+      ansible.builtin.assert:
+        that:
+          - edge_whoami.status == 200
+          - "'Hostname:' in edge_whoami.content"
+        fail_msg: "whoami.{{ traefik_domain }} not routed"
+        success_msg: "sa-traefik whoami routed via traefik"
+
+    - name: Verify | Create per-stack directories
+      ansible.builtin.file:
+        path: "{{ project_root }}/stack{{ item }}"
+        state: directory
+        mode: "0755"
+      loop: "{{ stack_ids }}"
+
+    - name: Verify | Render per-project whoami stacks
+      ansible.builtin.copy:
+        dest: "{{ project_root }}/stack{{ item }}/docker-compose.yml"
+        content: |
+          services:
+            whoami:
+              image: traefik/whoami
+              networks:
+                - default
+                - traefik-public
+              labels:
+                - "traefik.enable=true"
+                - "traefik.docker.network=traefik-public"
+                - "traefik.http.routers.stack{{ item }}.rule=Host(`stack{{ item }}.{{ traefik_domain }}`)"
+                - "traefik.http.routers.stack{{ item }}.entrypoints=web"
+                - "traefik.http.services.stack{{ item }}.loadbalancer.server.port=80"
+          networks:
+            traefik-public:
+              external: true
+      loop: "{{ stack_ids }}"
+
+    - name: Verify | Bring up per-project whoami stacks
+      ansible.builtin.command: docker compose -p stack{{ item }} -f {{ project_root }}/stack{{ item }}/docker-compose.yml up -d --wait
+      loop: "{{ stack_ids }}"
+      changed_when: true
+
+    - name: Verify | Route each stack through traefik
+      ansible.builtin.uri:
+        url: http://127.0.0.1/
+        headers:
+          Host: "stack{{ item }}.{{ traefik_domain }}"
+        return_content: true
+      loop: "{{ stack_ids }}"
+      register: stack_responses
+      # traefik's docker provider learns about a just-started stack
+      # asynchronously — ride out the propagation delay.
+      until: stack_responses.status == 200
+      retries: 10
+      delay: 2
+
+    - name: Verify | Assert each stack answered from its own small network
+      ansible.builtin.assert:
+        that:
+          - item.status == 200
+          - "'Hostname:' in item.content"
+        fail_msg: "stack{{ item.item }} not reachable via traefik"
+        success_msg: "stack{{ item.item }} routed via traefik"
+      loop: "{{ stack_responses.results }}"
+      loop_control:
+        label: "stack{{ item.item }}"
+
+    - name: Verify | Assert edge + stacks hit distinct backends
+      ansible.builtin.assert:
+        that:
+          - (stack_responses.results | map(attribute='content') | list + [edge_whoami.content]) | unique | list | length == stack_ids | length + 1
+        fail_msg: "traefik routed different hosts to the same backend"
+        success_msg: "{{ stack_ids | length + 1 }} distinct backends routed through traefik"
