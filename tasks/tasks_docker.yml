@@ -267,6 +267,43 @@
           append: yes
         become: true
 
+      - name: Docker | Verify deploy user can reach docker daemon (fresh spawn)
+        # The membership added above is NOT active in the current ssh session
+        # (ansible reuses the ControlMaster connection, which still carries
+        # the old group set). Root spawning the deploy user via su resolves
+        # the FRESH /etc/group set at spawn time, proving the persisted
+        # membership is usable for any fresh-spawn consumer (sudo runs by
+        # root/become tasks, new login sessions) with no re-login and no sg
+        # dependency (sg is absent on Ubuntu 26.04 minimal; su ships with
+        # util-linux everywhere). sudo/become is already a hard requirement
+        # of the whole Debian block, so this adds no new host requirement.
+        # Deliberately NOT become_user: the deploy user itself — sudo-to-self
+        # makes no uid transition and does NOT refresh supplementary groups
+        # (verified live on debian13/ubuntu2404 VMs, 2026-12-31).
+        ansible.builtin.command: su -s /bin/sh -c "docker info" "{{ ansible_user_id }}"
+        register: docker_deploy_user_check
+        changed_when: false
+        failed_when: false
+        become: true
+        when: docker_test is not defined
+
+      - name: Docker | Report unusable docker group membership
+        ansible.builtin.fail:
+          msg: >-
+            Deploy user '{{ ansible_user_id }}' cannot reach the docker daemon
+            via a fresh spawn from root (rc={{ docker_deploy_user_check.rc | default('n/a') }}):
+            {{ (docker_deploy_user_check.stderr | default('') ~ ' ' ~ docker_deploy_user_check.stdout | default('')) | trim }}.
+            The docker group was just written to /etc/group, and a root-spawned
+            su process resolves groups fresh at spawn — so this failure is NOT
+            the in-session ssh gap. Check: `getent group docker` (membership),
+            `ls -ln /var/run/docker.sock` (socket group must be docker), and
+            that the daemon is running. Consumer note: the CURRENT ssh session
+            may still lack the group until re-login (ControlMaster reuse) —
+            run docker tasks with become: true within this run.
+        when:
+          - docker_test is not defined
+          - docker_deploy_user_check.rc | default(1) != 0
+
       # ctop comes from GitHub, not the azlux apt repo: packages.azlux.fr
       # is slow and wedges apt on fresh VMs (long silent fetches, plus the
       # binary-key / signed-by saga). Static binary, no repo needed.

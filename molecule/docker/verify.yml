@@ -46,6 +46,19 @@
 
     - name: Verify | Prove the engine runs containers
       block:
+        - name: Verify | Stop any daemon the package postinst auto-started
+          # Containers here run REAL systemd: the apt postinst auto-starts
+          # docker.service with the DEFAULT overlay2 driver, which cannot
+          # mount overlay inside a container (hello-world -> "invalid
+          # argument"). Whether it is still alive at verify time is a race,
+          # so retire it unconditionally and always serve verify from the
+          # known-good vfs dockerd below — deterministic, not lucky.
+          ansible.builtin.shell: >-
+            systemctl stop docker.service docker.socket 2>/dev/null;
+            pkill dockerd 2>/dev/null; sleep 2; true
+          changed_when: false
+          failed_when: false
+
         - name: Verify | Check if the daemon is already responsive
           ansible.builtin.command: /usr/bin/docker info
           register: docker_info_pre
